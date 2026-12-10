@@ -1,8 +1,7 @@
 # Software-Defined Avionics & Visual Target Tracking (ROS 2 Jazzy)
 
-Autonomous visual target detection and tracking simulation for UAVs built natively on **Ubuntu 24.04 LTS**, **ROS 2 Jazzy**, **Gazebo Sim (Harmonic)**, **ArduPilot SITL**, and **MAVROS** — **without Docker**.
+Autonomous visual target detection and tracking simulation for UAVs built natively on **Ubuntu 24.04 LTS**, **ROS 2 Jazzy**, **Gazebo Sim (Harmonic)**, **ArduPilot SITL**, and **MAVROS**.
 
-Forked from [EfeDogan/liftup_project](https://github.com/EfeDogan/liftup_project), this version transitions the simulation pipeline into a modular ROS 2 `ament_python` workspace (`uav_tracking`) with full Gazebo–ROS 2 topic/service bridging and MAVLink body-frame velocity control.
 
 ---
 
