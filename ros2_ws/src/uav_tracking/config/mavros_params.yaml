@@ -1,0 +1,4 @@
+/**:
+  ros__parameters:
+    plugin_denylist:
+      - distance_sensor
