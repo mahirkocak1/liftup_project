@@ -15,8 +15,6 @@ class TrackedBox:
 
 
 class TargetLock:
-    """Mevcut hedefe öncelik verir ve yeni hedefi doğrular."""
-
     def __init__(self):
         self.track_id = None
         self.last_seen = -math.inf

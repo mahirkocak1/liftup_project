@@ -28,7 +28,7 @@ class MoveTargetNode(Node):
 
         self.pattern = str(self.get_parameter('pattern').value)
         if self.pattern not in DEFAULT_PERIOD:
-            raise ValueError(f'Geçersiz pattern: {self.pattern}')
+            raise ValueError(f'Invalid pattern: {self.pattern}')
         self.end_y = float(self.get_parameter('end_y').value)
         self.period = float(self.get_parameter('period').value)
         update_hz = float(self.get_parameter('update_hz').value)
@@ -36,7 +36,7 @@ class MoveTargetNode(Node):
         self.cli = self.create_client(SetEntityPose, '/world/tracking_world/set_pose')
         self.start = time.monotonic()
         self.timer = self.create_timer(1.0 / update_hz, self._on_timer)
-        self.get_logger().info(f'Hedef kutu hareketi başlatıldı (pattern={self.pattern}, period={self.period}s)')
+        self.get_logger().info(f'(pattern={self.pattern}, period={self.period}s)')
 
     def _on_timer(self):
         if not self.cli.service_is_ready():

@@ -110,7 +110,7 @@ class FollowTargetNode(Node):
         if self.detector_mode == 'yolo':
             weights = Path(self.weights_path)
             if not weights.is_file():
-                raise FileNotFoundError(f'YOLO ağırlığı bulunamadı: {weights}')
+                raise FileNotFoundError(f'YOLO weight not found: {weights}')
             from ultralytics import YOLO
             model = YOLO(weights, task='detect')
             self.find_boxes = lambda frame: yolo_boxes(model, frame, self.device)
@@ -140,7 +140,7 @@ class FollowTargetNode(Node):
 
         self.gimbal_timer = self.create_timer(0.5, self._publish_initial_gimbal)
         self.get_logger().info(
-            f'FollowTargetNode başlatıldı (mode={self.detector_mode}, fly={self.fly}, dist={self.desired_distance}m)'
+            f'FollowTargetNode initiated (mode={self.detector_mode}, fly={self.fly}, dist={self.desired_distance}m)'
         )
 
     def _publish_initial_gimbal(self):
@@ -190,7 +190,7 @@ class FollowTargetNode(Node):
             | PositionTarget.IGNORE_AFZ
             | PositionTarget.IGNORE_YAW
         )
-        # MAVROS baselink(FLU) -> aircraft(FRD) dönüşümü yaptığı için Y ve yaw_rate ters işaretlidir.
+
         sp.velocity.x = float(forward)
         sp.velocity.y = float(-right)
         sp.velocity.z = 0.0
