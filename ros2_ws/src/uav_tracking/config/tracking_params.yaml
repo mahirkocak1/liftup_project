@@ -1,10 +1,21 @@
 follow_target_node:
   ros__parameters:
-    detector_mode: "hsv"        # "hsv" veya "yolo"
-    weights_path: ""            # YOLO kullanılıyorsa .pt dosya yolu
-    device: ""                  # "cpu" veya "0"
-    fly: true                   # GUIDED + ARMED iken hız komutu gönder
-    desired_distance: 5.0       # Hedef yatay takip mesafesi (3.0 - 10.0 m)
-    min_altitude: 3.0           # Takip başlangıcı için minimum irtifa (m)
-    gimbal_yaw_deg: 0.0         # Başlangıç gimbal yaw açısı (derece)
-    show_window: false          # true yapılırsa OpenCV penceresi açar
+    detector_mode: "hsv"
+    weights_path: ""
+    device: ""
+    fly: true
+    desired_distance: 1.5
+    min_altitude: 0.3
+    gimbal_yaw_deg: 0.0
+    show_window: true
+    search_when_lost: true
+    search_yaw_rate_deg: 25.0
+    search_lost_grace_sec: 1.5
+    land_rc_channel: 7
+    land_rc_pwm_threshold: 1700
+    land_approach_altitude: 3.8
+    land_gimbal_pitch_deg: 88.0
+    land_max_horiz_speed: 0.35
+    land_kp: 0.85
+    land_descent_speed: 0.28
+    touchdown_vz_threshold: 0.08

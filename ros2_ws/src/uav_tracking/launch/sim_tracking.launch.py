@@ -14,7 +14,7 @@ def generate_launch_description():
 
     fcu_url_arg = DeclareLaunchArgument('fcu_url', default_value='udp://:14551@')
     fly_arg = DeclareLaunchArgument('fly', default_value='true')
-    show_window_arg = DeclareLaunchArgument('show_window', default_value='false')
+    show_window_arg = DeclareLaunchArgument('show_window', default_value='true')
     move_target_arg = DeclareLaunchArgument('move_target', default_value='false')
     pattern_arg = DeclareLaunchArgument('pattern', default_value='line')
 
@@ -31,6 +31,7 @@ def generate_launch_description():
             '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
             f'{gz_camera_topic}@sensor_msgs/msg/Image[gz.msgs.Image',
             '/gimbal/cmd_yaw@std_msgs/msg/Float64]gz.msgs.Double',
+            '/gimbal/cmd_pitch@std_msgs/msg/Float64]gz.msgs.Double',
             '/world/tracking_world/set_pose@ros_gz_interfaces/srv/SetEntityPose',
         ],
         remappings=[
