@@ -1,3 +1,4 @@
+import collections
 import math
 from pathlib import Path
 import time
@@ -13,6 +14,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import Float64, String
 
+from uav_tracking.landing_logic import LandingPlanner, body_to_world, box_offset_m, frame_covered, world_to_body
 from uav_tracking.vision import TargetLock, hsv_boxes, yolo_boxes
 
 CAMERA_HFOV = 2.0
@@ -29,6 +31,10 @@ def enu_quat_to_frd_roll_pitch(q):
     pitch_flu = math.copysign(math.pi / 2.0, sinp) if abs(sinp) >= 1.0 else math.asin(sinp)
     pitch_frd = -pitch_flu
     return roll_frd, pitch_frd
+
+
+def enu_quat_to_yaw(q):
+    return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
 
 def level_ray(px, py, width, height, roll, pitch, camera_yaw):
@@ -107,6 +113,12 @@ class FollowTargetNode(Node):
         self.declare_parameter('land_kp', 0.85)
         self.declare_parameter('land_descent_speed', 0.28)
         self.declare_parameter('touchdown_vz_threshold', 0.08)
+        self.declare_parameter('land_max_total_speed', 1.5)
+        self.declare_parameter('land_lead_sec', 0.3)
+        self.declare_parameter('land_dive_speed', 0.9)
+        self.declare_parameter('land_image_latency_sec', 0.2)
+        self.declare_parameter('land_cam_offset_fwd_m', 0.0)
+        self.declare_parameter('land_cam_offset_right_m', 0.0)
 
         self.detector_mode = str(self.get_parameter('detector_mode').value).lower()
         self.weights_path = str(self.get_parameter('weights_path').value)
@@ -130,6 +142,18 @@ class FollowTargetNode(Node):
         self.land_kp = float(self.get_parameter('land_kp').value)
         self.land_descent_speed = float(self.get_parameter('land_descent_speed').value)
         self.touchdown_vz_threshold = float(self.get_parameter('touchdown_vz_threshold').value)
+        self.cam_off_fwd = float(self.get_parameter('land_cam_offset_fwd_m').value)
+        self.cam_off_right = float(self.get_parameter('land_cam_offset_right_m').value)
+        self.image_latency = float(self.get_parameter('land_image_latency_sec').value)
+        self.pose_hist = collections.deque(maxlen=200)   # (zaman, x, y, yaw)
+        self.planner = LandingPlanner(
+            kp=self.land_kp,
+            lead_sec=float(self.get_parameter('land_lead_sec').value),
+            max_speed=float(self.get_parameter('land_max_total_speed').value),
+            descent_speed=self.land_descent_speed,
+            dive_speed=float(self.get_parameter('land_dive_speed').value),
+            approach_alt=self.land_approach_altitude,
+        )
 
         self.find_boxes = hsv_boxes
         if self.detector_mode == 'yolo':
@@ -207,6 +231,7 @@ class FollowTargetNode(Node):
         self.gimbal_sent += 1
 
     def _reset_landing_state(self):
+        self.planner.reset()
         self.land_on_target = False
         self.landing_stage = ''
         self.vel_est_sample = None
@@ -217,6 +242,7 @@ class FollowTargetNode(Node):
         self._set_gimbal_pitch_deg(0.0)
 
     def _start_landing_state(self, trigger_source: str):
+        self.planner.reset()
         self.land_on_target = True
         self.landing_stage = 'CLIMB_AND_AIM'
         self.land_start_at = time.monotonic()
@@ -285,6 +311,7 @@ class FollowTargetNode(Node):
                 self.actual_vz = 0.4 * raw_vz + 0.6 * self.actual_vz
         self.local_pose = msg
         self.local_pose_at = now
+        self.pose_hist.append((now, msg.pose.position.x, msg.pose.position.y, enu_quat_to_yaw(msg.pose.orientation)))
 
     def _guided_armed(self, now):
         return (
@@ -370,112 +397,62 @@ class FollowTargetNode(Node):
                 self.last_seen_at = now
 
             if ready and not self.final_land_sent:
+                cur_alt = altitude if altitude is not None else 3.0
                 if self.landing_stage == 'CLIMB_AND_AIM':
-                    elapsed = now - self.land_start_at
-                    cur_alt = altitude if altitude is not None else 3.0
-                    down = -0.45 if cur_alt < (self.land_approach_altitude - 0.10) else 0.0
-
-                    # Advance slowly only until the box enters the middle of the downward view
-                    box_centered_enough = box is not None and box.bounds[3] >= (frame_h * 0.45)
-                    if elapsed < 1.8 and not box_centered_enough:
-                        advance_speed = 0.35
-                        forward = advance_speed * math.cos(self.land_initial_bearing)
-                        right = advance_speed * math.sin(self.land_initial_bearing)
-
-                    if elapsed >= 0.9 and (cur_alt >= self.land_approach_altitude - 0.15 or elapsed >= 2.4):
+                    # 1) Yatay hareket YOK: once kutunun cok ustune (approach_altitude) cik.
+                    #    (Eski surum 2.4 sn sonra irtifaya bakmadan ileri gidiyor ve kutunun yanina carpiyordu.)
+                    done, up = self.planner.climb_phase(cur_alt)
+                    down = -up
+                    if done:
                         self.landing_stage = 'ALIGN_AND_DESCEND'
-                        self.vel_est_sample = None
-                        self.still_since = None
-                        self.get_logger().info('Gimbal down & altitude ready -> Stage: ALIGN_AND_DESCEND.')
+                        self.get_logger().info('Altitude ready -> Stage: ALIGN_AND_DESCEND.')
 
                 elif self.landing_stage == 'ALIGN_AND_DESCEND':
-                    cur_alt = altitude if altitude is not None else 3.0
-                    h_above_box = max(0.25, cur_alt - BOX_HEIGHT_M)
+                    pose_ok = self.local_pose is not None and (now - self.local_pose_at) < 0.8
+                    px = self.local_pose.pose.position.x if pose_ok else 0.0
+                    py = self.local_pose.pose.position.y if pose_ok else 0.0
+                    yaw = enu_quat_to_yaw(self.local_pose.pose.orientation) if pose_ok else 0.0
 
-                    if box is not None:
-                        x1, y1, x2, y2 = box.bounds
-                        cx = (x1 + x2) / 2.0
-                        cy = (y1 + y2) / 2.0
-                        focal_px = frame_w / (2.0 * math.tan(CAMERA_HFOV / 2.0))
+                    # 2) Kameradan hedefin dunya konumu (kutu kenara degiyorsa olcum yok)
+                    meas = None
+                    covered = False
+                    if box is not None and pose_ok:
+                        covered = frame_covered(box.bounds, frame_w, frame_h)
+                        h_above = max(0.25, cur_alt - BOX_HEIGHT_M)
+                        off = box_offset_m(box.bounds, frame_w, frame_h, h_above, roll, pitch)
+                        tilt_ok = abs(roll) < 0.25 and abs(pitch) < 0.25   # cok yatikken olcum guvenilmez
+                        if off is not None and tilt_ok:
+                            # Goruntu eski: olcumu goruntunun cekildigi andaki dron konumuna gore dunyaya cevir
+                            tq = now - self.image_latency
+                            _, hx, hy, hyaw = min(self.pose_hist, key=lambda h: abs(h[0] - tq)) if self.pose_hist else (0, px, py, yaw)
+                            de, dn = body_to_world(off[0] + self.cam_off_fwd, off[1] + self.cam_off_right, hyaw)
+                            meas = (hx + de, hy + dn)
 
-                        dx_m = ((frame_h / 2.0 - cy) / focal_px) * h_above_box
-                        dy_m = ((cx - frame_w / 2.0) / focal_px) * h_above_box
+                    # 3) Kestirim + ileri besleme + huni (planner)
+                    plan = self.planner.step(now, cur_alt, px, py, meas, covered)
+                    fwd_cmd, right_cmd = world_to_body(plan['ve'], plan['vn'], yaw)
+                    forward, right, down = fwd_cmd, right_cmd, -plan['up']
+                    distance = plan['err'] if math.isfinite(plan['err']) else None
+                    self.plan_dbg = (f"alt={cur_alt:.2f} floor={plan['floor']:.2f} err={plan['err']:.2f} "
+                                     f"stale={plan['stale']:.1f} dive={plan['diving']} up={plan['up']:+.2f} cov={covered}")
 
-                        # Compensate for drone roll/pitch so body tilt does not cause false jumps
-                        dx_m += h_above_box * math.tan(max(-0.25, min(0.25, pitch)))
-                        dy_m -= h_above_box * math.tan(max(-0.25, min(0.25, roll)))
+                    if plan['stale'] > 3.5:        # uzun suredir hedef yok: ara
+                        yaw_rate = self.search_yaw_rate
+                        searching = True
 
-                        # Low-noise moving target velocity estimation (updated every ~0.12s when calm)
-                        if abs(roll) < 0.08 and abs(pitch) < 0.08:
-                            if self.vel_est_sample is None:
-                                self.vel_est_sample = (now, dx_m, dy_m)
-                            else:
-                                dt_vel = now - self.vel_est_sample[0]
-                                if dt_vel >= 0.12:
-                                    obs_vx = (dx_m - self.vel_est_sample[1]) / dt_vel + self.last_cmd_fwd
-                                    obs_vy = (dy_m - self.vel_est_sample[2]) / dt_vel + self.last_cmd_right
-                                    obs_vx = min(0.50, max(-0.50, obs_vx))
-                                    obs_vy = min(0.50, max(-0.50, obs_vy))
-                                    self.target_vel_fwd = 0.12 * obs_vx + 0.88 * self.target_vel_fwd
-                                    self.target_vel_right = 0.12 * obs_vy + 0.88 * self.target_vel_right
-                                    self.vel_est_sample = (now, dx_m, dy_m)
-                        else:
-                            self.vel_est_sample = None
-
-                        horiz_err = math.hypot(dx_m, dy_m)
-                        distance = horiz_err
-
-                        # Damped horizontal speed limit (slower near the box top)
-                        max_spd = 0.22 if cur_alt <= (BOX_HEIGHT_M + 0.65) else self.land_max_horiz_speed
-                        raw_fwd = self.land_kp * dx_m + self.target_vel_fwd
-                        raw_right = self.land_kp * dy_m + self.target_vel_right
-                        forward = min(max_spd, max(-max_spd, raw_fwd))
-                        right = min(max_spd, max(-max_spd, raw_right))
-                        yaw_rate = 0.0
-
-                        # Altitude-gated descent: never drop near the 1.5m box height unless centered within 12cm
-                        safe_hover_alt = BOX_HEIGHT_M + 0.55
-                        if cur_alt > safe_hover_alt:
-                            if horiz_err <= 0.25:
-                                down = self.land_descent_speed
-                            elif horiz_err <= 0.45:
-                                down = self.land_descent_speed * 0.45
-                            else:
-                                down = 0.0
-                        else:
-                            if horiz_err <= 0.12:
-                                down = self.land_descent_speed * 0.85
-                            else:
-                                down = 0.0
-
-                        near_box_top = cur_alt <= (BOX_HEIGHT_M + 0.20) and horiz_err <= 0.14
-                        stalled_on_box = (
-                            cur_alt <= (BOX_HEIGHT_M + 0.35)
-                            and horiz_err <= 0.18
-                            and abs(self.actual_vz) < self.touchdown_vz_threshold
-                        )
-                        if near_box_top or stalled_on_box:
-                            if self.still_since is None:
-                                self.still_since = now
-                            elif (now - self.still_since) >= 0.25:
-                                if self._set_fcu_mode('LAND'):
-                                    self.final_land_sent = True
-                                    self.landing_stage = 'TOUCHDOWN -> LAND'
-                                    self.get_logger().info(
-                                        f'Centered over box (err={horiz_err:.2f}m, alt={cur_alt:.2f}m) '
-                                        '-> Switching ArduPilot to LAND mode.'
-                                    )
-                        else:
-                            self.still_since = None
+                    # 4) Kutunun ustune degdi -> LAND (motorlari kapat)
+                    if plan['near'] or (cur_alt <= BOX_HEIGHT_M + 0.12 and covered):
+                        if self.still_since is None:
+                            self.still_since = now
+                        elif (now - self.still_since) >= 0.15:
+                            if self._set_fcu_mode('LAND'):
+                                self.final_land_sent = True
+                                self.landing_stage = 'TOUCHDOWN -> LAND'
+                                self.get_logger().info(
+                                    f'On top of box (err={plan["err"]:.2f}m, alt={cur_alt:.2f}m) -> LAND.'
+                                )
                     else:
-                        self.vel_est_sample = None
-                        if (now - self.last_seen_at) < 1.5:
-                            forward = min(0.25, max(-0.25, self.target_vel_fwd))
-                            right = min(0.25, max(-0.25, self.target_vel_right))
-                            down = 0.0
-                        else:
-                            yaw_rate = self.search_yaw_rate
-                            searching = True
+                        self.still_since = None
 
         self.smoothed_range = distance
 
@@ -494,6 +471,8 @@ class FollowTargetNode(Node):
         target = ('Red box' if self.detector_mode == 'hsv' else f'ID {box.track_id}') if box else 'No target'
         range_label = f'{distance:.2f} m' if distance is not None else '-- m'
         status = f'{state} | {target} | {range_label}'
+        if self.land_on_target and getattr(self, 'plan_dbg', ''):
+            status += ' | ' + self.plan_dbg
         if not self.land_on_target and ready and confirmed and distance is not None:
             motion = 'HOLDING DISTANCE'
             if forward or right:

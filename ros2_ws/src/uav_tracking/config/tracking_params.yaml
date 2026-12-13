@@ -16,6 +16,12 @@ follow_target_node:
     land_approach_altitude: 3.8
     land_gimbal_pitch_deg: 88.0
     land_max_horiz_speed: 0.35
-    land_kp: 0.85
-    land_descent_speed: 0.28
+    land_kp: 0.8
+    land_descent_speed: 0.35
     touchdown_vz_threshold: 0.08
+    land_max_total_speed: 1.3     # max total horizontal speed (the old 0.35 was slower than the target's ~0.8 m/s)
+    land_lead_sec: 0.3            # aim at where the target will be this many seconds ahead
+    land_dive_speed: 0.7          # descent speed during the final dive onto the box (m/s)
+    land_image_latency_sec: 0.2   # how old the camera image is (drone pose is looked up at that time)
+    land_cam_offset_fwd_m: 0.0    # if landings are always shifted along the drone's axis: negative = landed too far forward, positive = too far back (metres)
+    land_cam_offset_right_m: 0.0  # negative = landed too far right, positive = too far left (metres)
